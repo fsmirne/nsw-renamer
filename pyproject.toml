@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nsw-renamer"
+version = "0.1.0"
+description = "Rename Nintendo Switch .nsp/.xci and Switch 2 .nup files to 'Name [TITLEID][vVERSION][CC].ext'"
+requires-python = ">=3.10"
+dependencies = ["cryptography>=41"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+nsw-renamer = "nsw_renamer.cli:main"
+
+[tool.setuptools]
+packages = ["nsw_renamer"]
