@@ -1,4 +1,5 @@
 import re
+import unicodedata
 
 PREFIX_SEPARATOR = re.compile(r"^\s*(?:[:\-–—|]\s*)?")
 
@@ -11,11 +12,17 @@ def strip_switch_2_edition(name: str) -> str:
     return SWITCH_2_EDITION_SUFFIX.sub("", name)
 
 
+def _strip_accents(text: str) -> str:
+    """Fold accented Latin characters to plain ASCII base letters ('Pokémon' -> 'Pokemon') for Switch MTP/homebrew compatibility."""
+    return "".join(ch for ch in unicodedata.normalize("NFD", text) if not unicodedata.combining(ch))
+
+
 def sanitize(name: str) -> str:
     """Make a title filename-safe and match the library style: 'Hero™: Tears' -> 'Hero Tears', 'MotoRace™23' -> 'MotoRace 23'."""
     name = re.sub(r"[‘’‛′]", "'", name)
     name = re.sub(r"[–—]", "-", name)
     name = re.sub(r"[™®©]", " ", name)
+    name = _strip_accents(name)
     name = re.sub(r"\s*[:：]\s*", " ", name)
     name = re.sub(r"[\\/|]", "-", name)
     name = name.replace("[", "(").replace("]", ")")  # brackets are field delimiters in the filename format
@@ -41,7 +48,7 @@ def has_cjk(text: str) -> bool:
 
 
 def _normalize_word(word: str) -> str:
-    return re.sub(r"['’]", "", word).casefold()
+    return _strip_accents(re.sub(r"['’]", "", word)).casefold()
 
 
 def slug_words(text: str) -> list[str]:

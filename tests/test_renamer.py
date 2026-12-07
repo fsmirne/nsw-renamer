@@ -105,7 +105,7 @@ def test_wrong_header_key_fails(env):
     assert run(tmp_path, cache, path) == 1
 
 
-@pytest.mark.parametrize("raw, expected", [("Hero™: Tears", "Hero Tears"), ("Demon® II: Reborn™", "Demon II Reborn"), ("MotoRace™23", "MotoRace 23"), ("Game – Switch 2 — Edition", "Game - Switch 2 - Edition"), ("TURBO CARS UNLEASHED™", "TURBO CARS UNLEASHED"), ("™Lead ® Trail™ ", "Lead Trail"), ("Gino’s Mansion ‘2’", "Gino's Mansion '2'"), ("Créature Legends: Z-A", "Créature Legends Z-A"), ("AB/CD? Live*", "AB-CD Live"), ("Trailing.  ", "Trailing"), ("Card Set [X-BT01]", "Card Set (X-BT01)")])
+@pytest.mark.parametrize("raw, expected", [("Hero™: Tears", "Hero Tears"), ("Demon® II: Reborn™", "Demon II Reborn"), ("MotoRace™23", "MotoRace 23"), ("Game – Switch 2 — Edition", "Game - Switch 2 - Edition"), ("TURBO CARS UNLEASHED™", "TURBO CARS UNLEASHED"), ("™Lead ® Trail™ ", "Lead Trail"), ("Gino’s Mansion ‘2’", "Gino's Mansion '2'"), ("Créature Legends: Z-A", "Creature Legends Z-A"), ("Pokémon Pokopia", "Pokemon Pokopia"), ("AB/CD? Live*", "AB-CD Live"), ("Trailing.  ", "Trailing"), ("Card Set [X-BT01]", "Card Set (X-BT01)")])
 def test_sanitize(raw, expected):
     assert sanitize(raw) == expected
 
