@@ -63,6 +63,32 @@ def test_bundled_add_on_is_ignored(env):
     assert (tmp_path / "Game [04000000C0DEA000][v327680][US].nup").is_file()
 
 
+def test_switch2_edition_bundled_with_base_picks_edition(env):
+    tmp_path, cache = env
+    edition_id = BASE_ID | 1
+    path = write_nup(
+        tmp_path,
+        "game.nup",
+        NupPackage(edition_id, 262144, 0, nacp_name="Game – Nintendo Switch 2 Edition"),
+        NupPackage(BASE_ID, 0, 0),
+        NupPackage(DLC_ID, 0, 2),
+    )
+    assert run(cache, path) == 0
+    assert (tmp_path / "Game - Nintendo Switch 2 Edition [04000000C0DEA001][v262144][US].nup").is_file()
+
+
+def test_unrelated_two_base_games_still_fail(env, capsys):
+    tmp_path, cache = env
+    path = write_nup(
+        tmp_path,
+        "combo.nup",
+        NupPackage(BASE_ID, 0, 0, title="Game A"),
+        NupPackage(BASE_ID + 0x2000, 0, 0, title="Game B"),
+    )
+    assert run(cache, path) == 1
+    assert "2 base games" in capsys.readouterr().err
+
+
 def test_update_alone_is_named_with_update_id(env):
     tmp_path, cache = env
     path = write_nup(tmp_path, "upd.nup", NupPackage(BASE_ID, 131072, 1, title="Game – Nintendo Switch 2 Edition"))
