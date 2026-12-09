@@ -3,3 +3,4 @@ __pycache__/
 *.egg-info/
 prod.keys
 title.keys
+notes/
