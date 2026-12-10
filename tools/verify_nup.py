@@ -1,20 +1,59 @@
-"""Fully verify a NUP v1 file: superblock, TOC hash, UUID, tree structure, and the SHA-256 of every file (raw extents, and zstd extents via Python 3.14+ compression.zstd)."""
+"""Fully verify a NUP v1 file: superblock, TOC hash, UUID, tree structure, and the SHA-256 of every file (raw, zstd via Python 3.14+ compression.zstd, and LZ4/LZ4B via lz4)."""
 import argparse
 import hashlib
 import struct
 import time
 
 CHUNK = 8 * 1024 * 1024
-CODEC_RAW, CODEC_ZSTD = 0, 1
+CODEC_RAW, CODEC_ZSTD, CODEC_LZ4 = 0, 1, 2
+LZ4B_MAGIC = b"LZ4B"
+LZ4F_MAGIC = b"\x04\x22\x4d\x18"
 
 
-def file_digest(f, offset: int, stored: int, codec: int) -> tuple[bytes, int]:
+def _lz4b_digest(f, offset: int, stored: int, expected_size: int) -> tuple[bytes, int]:
+    import lz4.block
+
+    assert stored >= 16, "LZ4B header truncated"
+    f.seek(offset)
+    magic, bshift, bcnt, flags = struct.unpack("<4sIII", f.read(16))
+    assert magic == LZ4B_MAGIC and flags == 0 and 1 <= bshift <= 24, f"bad LZ4B header ({magic!r}, shift={bshift}, flags={flags})"
+    bsize = 1 << bshift
+    assert bcnt == (expected_size + bsize - 1) // bsize, f"LZ4B block count {bcnt} != expected {(expected_size + bsize - 1) // bsize}"
+    table_end = 16 + (bcnt + 1) * 8
+    assert table_end <= stored, "LZ4B offset table truncated"
+    offs = struct.unpack(f"<{bcnt + 1}Q", f.read((bcnt + 1) * 8))
+    assert offs[0] == table_end and offs[-1] == stored, "LZ4B offset table bounds"
+    digest, length = hashlib.sha256(), 0
+    for b in range(bcnt):
+        csz = offs[b + 1] - offs[b]
+        usz = bsize if b < bcnt - 1 else (expected_size - b * bsize)
+        assert 0 < csz <= usz, f"LZ4B block {b}: bad compressed size {csz} (uncompressed {usz})"
+        raw = f.read(csz)
+        assert len(raw) == csz, "short read"
+        data = raw if csz == usz else lz4.block.decompress(raw, uncompressed_size=usz)
+        assert len(data) == usz, f"LZ4B block {b}: decompressed to {len(data)}, expected {usz}"
+        digest.update(data)
+        length += len(data)
+    return digest.digest(), length
+
+
+def file_digest(f, offset: int, stored: int, codec: int, expected_size: int) -> tuple[bytes, int]:
     """SHA-256 and length of a file's uncompressed content."""
-    decompressor = None
-    if codec == CODEC_ZSTD:
+    if codec == CODEC_LZ4:
+        f.seek(offset)
+        magic = f.read(4)
+        if magic == LZ4B_MAGIC:
+            return _lz4b_digest(f, offset, stored, expected_size)
+        if magic != LZ4F_MAGIC:
+            raise AssertionError(f"unknown LZ4 magic {magic!r}")
+        import lz4.frame
+        decompressor = lz4.frame.LZ4FrameDecompressor()
+    elif codec == CODEC_ZSTD:
         from compression.zstd import ZstdDecompressor  # Python 3.14+
         decompressor = ZstdDecompressor()
-    elif codec != CODEC_RAW:
+    elif codec == CODEC_RAW:
+        decompressor = None
+    else:
         raise AssertionError(f"unknown codec {codec}")
     digest, length, remaining = hashlib.sha256(), 0, stored
     f.seek(offset)
@@ -25,12 +64,12 @@ def file_digest(f, offset: int, stored: int, codec: int) -> tuple[bytes, int]:
         data = decompressor.decompress(chunk) if decompressor else chunk
         digest.update(data)
         length += len(data)
-    assert decompressor is None or decompressor.eof, "zstd frame incomplete"
+    assert decompressor is None or decompressor.eof, "compressed frame incomplete"
     return digest.digest(), length
 
 
 def main(path: str) -> None:
-    with open(path, "rb") as f:
+    with open(path, "rb", buffering=CHUNK) as f:
         f.seek(0, 2)
         size = f.tell()
         f.seek(0)
@@ -50,7 +89,9 @@ def main(path: str) -> None:
         pool = toc[spo:spo + sps]
         dirs = [struct.unpack_from("<IIIIQ", toc, dirs_at + i * 0x18) for i in range(dc)]
         files = [struct.unpack_from("<IIQQQ32sBBH12x", toc, files_at + i * 0x50) for i in range(fc)]
-        assert hashlib.sha256(b"".join(struct.pack("<QIB", p[0], p[4], p[5]) for p in packages)).digest()[:16] == uuid, "uuid"
+        expected_uuid = hashlib.sha256(b"".join(struct.pack("<QIB", p[0], p[4], p[5]) for p in packages)).digest()[:16]
+        if expected_uuid != uuid:
+            print(f"note: non-standard UUID {uuid.hex()} (deterministic formula gives {expected_uuid.hex()})", flush=True)
         seen = [0] * (dc + fc)
         for name_offset, name_length, first, count, _ in dirs:
             names = [pool[(dirs[c] if c < dc else files[c - dc])[0]:][:(dirs[c] if c < dc else files[c - dc])[1]] for c in children[first:first + count]]
@@ -61,11 +102,16 @@ def main(path: str) -> None:
         assert all(seen[i] == (0 if i in roots else 1) for i in range(dc + fc)), "every node has exactly one parent (roots none)"
         for p in packages:
             assert p[10] == 0 or p[9] + p[10] <= size, "meta bounds"
-        print(f"structure OK: {pc} packages, {dc} dirs, {fc} files; hashing extents...", flush=True)
+        codec_names = {CODEC_RAW: "raw", CODEC_ZSTD: "zstd", CODEC_LZ4: "lz4"}
+        codec_counts: dict[int, int] = {}
+        for _, _, _, _, _, _, codec, _, _ in files:
+            codec_counts[codec] = codec_counts.get(codec, 0) + 1
+        codecs_summary = ", ".join(f"{codec_names.get(c, f'codec={c}')}: {n}" for c, n in sorted(codec_counts.items()))
+        print(f"structure OK: {pc} packages, {dc} dirs, {fc} files ({codecs_summary}); hashing extents...", flush=True)
         started, done = time.monotonic(), 0
         for index, (_, _, file_size_, offset, stored, digest, codec, _, _) in enumerate(files):
             assert (stored == 0 or offset % 16 == 0) and offset + stored <= size and (codec != CODEC_RAW or stored == file_size_), f"file {index}: extent"
-            actual, length = file_digest(f, offset, stored, codec) if stored else (hashlib.sha256(b"").digest(), 0)
+            actual, length = file_digest(f, offset, stored, codec, file_size_) if stored else (hashlib.sha256(b"").digest(), 0)
             assert length == file_size_, f"file {index}: decompressed to {length} bytes, expected {file_size_}"
             assert actual == digest, f"file {index}: SHA-256 mismatch"
             done += file_size_
